@@ -17,3 +17,9 @@ videos/
 # Isaac Sim
 *.log
 .nvidia-omniverse/
+
+# Large binary assets (generated from URDF)
+assets/*/configuration/
+assets/*/*.usd
+assets/*/config.yaml
+*.part
