@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environment
+.venv
+
+# Training outputs
+logs/
+videos/
+*.pt
+
+# Isaac Sim
+*.log
+.nvidia-omniverse/

@@ -1,0 +1,24 @@
+[project]
+name = "isaaclab-tutorials"
+version = "0.1.0"
+description = "Isaac Lab tutorials for robot arm policy training"
+readme = "README.md"
+requires-python = ">=3.11,<3.12"
+dependencies = [
+    "isaacsim[all,extscache]==5.1.0",
+    "torch==2.7.0",
+    "torchaudio==2.7.0",
+    "torchvision==0.22.0",
+]
+
+[project.optional-dependencies]
+rl = [
+    "tensorboard",
+]
+
+[[tool.uv.index]]
+name = "nvidia"
+url = "https://pypi.nvidia.com"
+
+[tool.uv.extra-build-dependencies]
+flatdict = ["setuptools<81"]
