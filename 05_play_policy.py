@@ -5,18 +5,17 @@ Load a trained checkpoint and watch the Franka reach targets.
 Records a video so you can see the results on your local machine.
 
 Usage:
-    conda activate isaaclab
-    cd ~/IsaacLab
+    cd ~/robotics/tutorials
 
     # Play the latest checkpoint (auto-finds it):
-    ./isaaclab.sh -p ~/tutorials/05_play_policy.py --headless --enable_cameras
+    uv run 05_play_policy.py --headless --enable_cameras
 
     # Play a specific checkpoint:
-    ./isaaclab.sh -p ~/tutorials/05_play_policy.py --headless --enable_cameras \
-        --checkpoint ~/tutorials/logs/franka_reach/model_300.pt
+    uv run 05_play_policy.py --headless --enable_cameras \
+        --checkpoint logs/franka_reach/model_300.pt
 
     # Record video:
-    ./isaaclab.sh -p ~/tutorials/05_play_policy.py --headless --enable_cameras --video
+    uv run 05_play_policy.py --headless --enable_cameras --video
 """
 
 # ---- Step 1: Boot ----

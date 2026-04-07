@@ -5,12 +5,11 @@ Spawn a Franka Panda robot on a table, then wiggle its joints.
 This shows how to load a robot, read its state, and send commands.
 
 Usage:
-    conda activate isaaclab
-    cd ~/IsaacLab
-    ./isaaclab.sh -p ~/tutorials/02_spawn_franka.py --headless
+    cd ~/robotics/tutorials
+    uv run 02_spawn_franka.py --headless
 
     # Record video:
-    ./isaaclab.sh -p ~/tutorials/02_spawn_franka.py --headless --enable_cameras --video --video_length 300
+    uv run 02_spawn_franka.py --headless --enable_cameras --video --video_length 300
 """
 
 # ---- Step 1: Boot the simulator ----
@@ -70,6 +69,45 @@ def design_scene():
     return franka
 
 
+def record_video(sim, name, num_frames, step_fn):
+    """Record frames using omni.replicator and write an mp4."""
+    import os
+    import numpy as np
+    import omni.replicator.core as rep
+
+    os.makedirs("videos", exist_ok=True)
+    rgb_ann = rep.AnnotatorRegistry.get_annotator("rgb")
+    rp = rep.create.render_product("/OmniverseKit_Persp", (1280, 720))
+    rgb_ann.attach([rp])
+
+    for _ in range(10):
+        sim.step()
+
+    frames = []
+    print(f"[Tutorial 02] Recording {num_frames} frames...")
+    for i in range(num_frames):
+        step_fn(i)
+        data = rgb_ann.get_data()
+        if data is not None and len(data) > 0:
+            frames.append(data[:, :, :3])
+
+    if frames:
+        try:
+            import imageio
+            path = f"videos/{name}.mp4"
+            writer = imageio.get_writer(path, fps=30)
+            for f in frames:
+                writer.append_data(np.asarray(f))
+            writer.close()
+            print(f"[Tutorial 02] Video saved to {path} ({len(frames)} frames)")
+        except ImportError:
+            path = f"videos/{name}_frames.npz"
+            np.savez_compressed(path, frames=np.stack(frames))
+            print(f"[Tutorial 02] Frames saved to {path} (install imageio for mp4)")
+    else:
+        print("[Tutorial 02] No frames captured!")
+
+
 def main():
     sim_cfg = SimulationCfg(dt=0.01)
     sim = SimulationContext(sim_cfg)
@@ -91,44 +129,37 @@ def main():
     print(f"Body names:        {franka.body_names}")
     print(f"{'='*60}\n")
 
-    # ---- Read the initial joint positions ----
-    # Shape: (num_envs, num_joints) - we have 1 environment
     joint_pos = franka.data.joint_pos
     print(f"Initial joint positions: {joint_pos}")
 
     # ---- Move the robot! ----
-    # We'll cycle through some target poses
     sim_dt = sim.get_physics_dt()
     phase = 0.0
 
-    print("\n[Tutorial 02] Wiggling the Franka robot arm...")
-    print("[Tutorial 02] Running 1000 steps (10 seconds of sim time)")
-
-    for step in range(1000):
-        # Create a sinusoidal target for each joint
+    def wiggle_step(step):
+        nonlocal phase
         phase += sim_dt
         targets = franka.data.default_joint_pos.clone()
-
-        # Wiggle joints 0-6 (the arm, not the gripper)
-        # Each joint oscillates at a slightly different frequency
         for j in range(7):
             targets[0, j] += 0.3 * torch.sin(torch.tensor(phase * (1.0 + j * 0.3)))
-
-        # Send position targets to the robot
         franka.set_joint_position_target(targets)
-
-        # Write commands to simulator, step physics, read new state
         franka.write_data_to_sim()
         sim.step()
         franka.update(sim_dt)
-
-        # Print state every 200 steps
         if step % 200 == 0:
-            ee_pos = franka.data.body_pos_w[0, -3]  # panda_hand position (world frame)
+            ee_pos = franka.data.body_pos_w[0, -3]
             print(f"  Step {step:4d} | End-effector position: "
                   f"x={ee_pos[0]:.3f}, y={ee_pos[1]:.3f}, z={ee_pos[2]:.3f}")
 
-    print("\n[Tutorial 02] Done! The Franka wiggled its joints.")
+    if args_cli.video:
+        record_video(sim, "02_spawn_franka", args_cli.video_length, wiggle_step)
+    else:
+        print("\n[Tutorial 02] Wiggling the Franka robot arm...")
+        print("[Tutorial 02] Running 1000 steps (10 seconds of sim time)")
+        for step in range(1000):
+            wiggle_step(step)
+
+    print("\n[Tutorial 02] Done!")
 
 
 if __name__ == "__main__":

@@ -113,6 +113,48 @@ SO_ARM101_CFG = ArticulationCfg(
 
 
 # =============================================================================
+# Video recording helper (same pattern as tutorials 00-02)
+# =============================================================================
+
+def record_video(sim, name, num_frames, step_fn):
+    """Record frames using omni.replicator and write an mp4."""
+    import numpy as np
+    import omni.replicator.core as rep
+
+    os.makedirs("videos", exist_ok=True)
+    rgb_ann = rep.AnnotatorRegistry.get_annotator("rgb")
+    rp = rep.create.render_product("/OmniverseKit_Persp", (1280, 720))
+    rgb_ann.attach([rp])
+
+    for _ in range(10):
+        sim.step()
+
+    frames = []
+    print(f"[Tutorial 06] Recording {num_frames} frames...")
+    for i in range(num_frames):
+        step_fn(i)
+        data = rgb_ann.get_data()
+        if data is not None and len(data) > 0:
+            frames.append(data[:, :, :3])
+
+    if frames:
+        try:
+            import imageio
+            path = f"videos/{name}.mp4"
+            writer = imageio.get_writer(path, fps=30)
+            for f in frames:
+                writer.append_data(np.asarray(f))
+            writer.close()
+            print(f"[Tutorial 06] Video saved to {path} ({len(frames)} frames)")
+        except ImportError:
+            path = f"videos/{name}_frames.npz"
+            np.savez_compressed(path, frames=np.stack(frames))
+            print(f"[Tutorial 06] Frames saved to {path} (install imageio for mp4)")
+    else:
+        print("[Tutorial 06] No frames captured!")
+
+
+# =============================================================================
 # MODE 1: DEMO - Spawn the arm and wiggle it
 # =============================================================================
 
@@ -124,17 +166,17 @@ def run_demo():
     sim.set_camera_view(eye=[0.4, 0.4, 0.3], target=[0.0, 0.0, 0.1])
 
     # Ground + light
-    sim_utils.GroundPlaneCfg().func("/World/GroundPlane", sim_utils.GroundPlaneCfg())
-    sim_utils.DomeLightCfg(intensity=2000.0).func("/World/Light", sim_utils.DomeLightCfg(intensity=2000.0))
+    ground_cfg = sim_utils.GroundPlaneCfg()
+    ground_cfg.func("/World/GroundPlane", ground_cfg)
+    light_cfg = sim_utils.DomeLightCfg(intensity=2000.0)
+    light_cfg.func("/World/Light", light_cfg)
 
     # Target sphere (green dot to reach for)
-    sim_utils.SphereCfg(
+    target_cfg = sim_utils.SphereCfg(
         radius=0.015,
         visual_material=sim_utils.PreviewSurfaceCfg(diffuse_color=(0.0, 1.0, 0.0)),
-    ).func("/World/Target", sim_utils.SphereCfg(
-        radius=0.015,
-        visual_material=sim_utils.PreviewSurfaceCfg(diffuse_color=(0.0, 1.0, 0.0)),
-    ), translation=(0.15, 0.0, 0.15))
+    )
+    target_cfg.func("/World/Target", target_cfg, translation=(0.15, 0.0, 0.15))
 
     # Spawn the robot
     robot_cfg = SO_ARM101_CFG.replace(prim_path="/World/SO_ARM101")
@@ -151,44 +193,43 @@ def run_demo():
     print(f"  Default joint pos: {robot.data.default_joint_pos}")
     print(f"{'='*60}\n")
 
-    # Wiggle the arm
     sim_dt = sim.get_physics_dt()
-    print("[Tutorial 06] Wiggling SO-ARM101 joints for 1000 steps...")
 
-    for step in range(1000):
+    def wiggle_step(step):
         t = step * sim_dt
         targets = robot.data.default_joint_pos.clone()
-
-        # Oscillate each arm joint at different speeds
         targets[0, 0] += 0.5 * math.sin(t * 2.0)   # shoulder_pan
         targets[0, 1] += 0.3 * math.sin(t * 1.5)   # shoulder_lift
         targets[0, 2] += 0.4 * math.sin(t * 1.8)   # elbow_flex
         targets[0, 3] += 0.3 * math.sin(t * 2.2)   # wrist_flex
         targets[0, 4] += 0.5 * math.sin(t * 1.2)   # wrist_roll
-
         robot.set_joint_position_target(targets)
         robot.write_data_to_sim()
         sim.step()
         robot.update(sim_dt)
-
         if step % 200 == 0:
-            # Find the gripper tip body (last meaningful link)
             tip_idx = robot.body_names.index("gripper_link") if "gripper_link" in robot.body_names else -1
             tip_pos = robot.data.body_pos_w[0, tip_idx]
             print(f"  Step {step:4d} | Gripper tip: "
                   f"x={tip_pos[0]:.3f}, y={tip_pos[1]:.3f}, z={tip_pos[2]:.3f}")
 
+    if args_cli.video:
+        record_video(sim, "06_so_arm101_demo", args_cli.video_length, wiggle_step)
+    else:
+        print("[Tutorial 06] Wiggling SO-ARM101 joints for 1000 steps...")
+        for step in range(1000):
+            wiggle_step(step)
+
     print("[Tutorial 06] Demo done!")
 
 
 # =============================================================================
-# MODE 2: TRAIN - PPO reach policy
+# Shared RL environment config (used by both train and play)
 # =============================================================================
 
-def run_train():
-    """Train a PPO policy to reach a target position."""
-    import gymnasium as gym
-    from isaaclab.envs import ManagerBasedEnv, ManagerBasedEnvCfg, ManagerBasedRLEnv, ManagerBasedRLEnvCfg
+def _build_env_cfg(num_envs):
+    """Build the SO-ARM101 reach RL env config. Shared by train and play."""
+    from isaaclab.envs import ManagerBasedRLEnvCfg
     from isaaclab.managers import EventTermCfg, ObservationGroupCfg, ObservationTermCfg
     from isaaclab.managers import RewardTermCfg, SceneEntityCfg, TerminationTermCfg
     from isaaclab.scene import InteractiveSceneCfg
@@ -196,14 +237,27 @@ def run_train():
     from isaaclab.utils import configclass
     import isaaclab.envs.mdp as mdp
 
-    # -- Scene: robot + target marker --
+    # -- Reward functions --
+    def _tip_position_error(env, asset_cfg: SceneEntityCfg = SceneEntityCfg("robot")):
+        """Negative distance from gripper tip to a fixed target."""
+        robot = env.scene[asset_cfg.name]
+        body_names = robot.body_names
+        tip_idx = body_names.index("gripper_link") if "gripper_link" in body_names else -1
+        tip_pos = robot.data.body_pos_w[:, tip_idx, :]
+        target = torch.tensor([[0.15, 0.0, 0.15]], device=tip_pos.device).expand_as(tip_pos)
+        return -torch.norm(tip_pos - target, dim=-1)
+
+    def _action_penalty(env, asset_cfg: SceneEntityCfg = SceneEntityCfg("robot")):
+        """Small penalty on joint velocities to encourage smooth motion."""
+        robot = env.scene[asset_cfg.name]
+        return -0.01 * torch.sum(robot.data.joint_vel[:, :5] ** 2, dim=-1)
+
     @configclass
     class SOArmSceneCfg(InteractiveSceneCfg):
         ground = AssetBaseCfg(prim_path="/World/GroundPlane", spawn=sim_utils.GroundPlaneCfg())
         light = AssetBaseCfg(prim_path="/World/Light", spawn=sim_utils.DomeLightCfg(intensity=2000.0))
         robot: ArticulationCfg = SO_ARM101_CFG.replace(prim_path="{ENV_REGEX_NS}/Robot")
 
-    # -- Actions: joint position targets for the 5 arm joints --
     @configclass
     class ActionsCfg:
         arm_action = mdp.JointPositionActionCfg(
@@ -213,46 +267,23 @@ def run_train():
             use_default_offset=True,
         )
 
-    # -- Observations: joint state + target --
     @configclass
     class ObsCfg:
         @configclass
         class PolicyCfg(ObservationGroupCfg):
             joint_pos = ObservationTermCfg(func=mdp.joint_pos_rel)
             joint_vel = ObservationTermCfg(func=mdp.joint_vel_rel)
-            # We'll add the target position as a simple command
-
         policy: PolicyCfg = PolicyCfg()
-
-    # -- Rewards --
-    def _tip_position_error(env, asset_cfg: SceneEntityCfg = SceneEntityCfg("robot")):
-        """Negative distance from gripper tip to a fixed target."""
-        robot = env.scene[asset_cfg.name]
-        # Use the gripper_link body
-        body_names = robot.body_names
-        tip_idx = body_names.index("gripper_link") if "gripper_link" in body_names else -1
-        tip_pos = robot.data.body_pos_w[:, tip_idx, :]  # (num_envs, 3)
-        # Target: fixed position above the robot base
-        target = torch.tensor([[0.15, 0.0, 0.15]], device=tip_pos.device).expand_as(tip_pos)
-        distance = torch.norm(tip_pos - target, dim=-1)
-        return -distance
-
-    def _action_penalty(env, asset_cfg: SceneEntityCfg = SceneEntityCfg("robot")):
-        """Small penalty on joint velocities to encourage smooth motion."""
-        robot = env.scene[asset_cfg.name]
-        return -0.01 * torch.sum(robot.data.joint_vel[:, :5] ** 2, dim=-1)
 
     @configclass
     class RewardsCfg:
         reach = RewardTermCfg(func=_tip_position_error, weight=1.0)
         smooth = RewardTermCfg(func=_action_penalty, weight=0.1)
 
-    # -- Events: randomize on reset --
     @configclass
     class EventsCfg:
         reset_robot = EventTermCfg(
-            func=mdp.reset_joints_by_offset,
-            mode="reset",
+            func=mdp.reset_joints_by_offset, mode="reset",
             params={
                 "position_range": (-0.2, 0.2),
                 "velocity_range": (-0.1, 0.1),
@@ -260,15 +291,13 @@ def run_train():
             },
         )
 
-    # -- Terminations --
     @configclass
     class TerminationsCfg:
         time_out = TerminationTermCfg(func=mdp.time_out, time_out=True)
 
-    # -- Full env config --
     @configclass
     class SOArmReachEnvCfg(ManagerBasedRLEnvCfg):
-        scene: SOArmSceneCfg = SOArmSceneCfg(num_envs=args_cli.num_envs, env_spacing=0.5)
+        scene: SOArmSceneCfg = SOArmSceneCfg(num_envs=num_envs, env_spacing=0.5)
         actions: ActionsCfg = ActionsCfg()
         observations: ObsCfg = ObsCfg()
         rewards: RewardsCfg = RewardsCfg()
@@ -281,13 +310,21 @@ def run_train():
             self.sim.dt = 0.01
             self.sim.render_interval = self.decimation
 
-    # -- Create env and train --
-    env = ManagerBasedRLEnv(cfg=SOArmReachEnvCfg())
+    return SOArmReachEnvCfg()
 
+
+# =============================================================================
+# MODE 2: TRAIN - PPO reach policy
+# =============================================================================
+
+def run_train():
+    """Train a PPO policy to reach a target position."""
+    from isaaclab.envs import ManagerBasedRLEnv
     from isaaclab_rl.rsl_rl import RslRlVecEnvWrapper
     from rsl_rl.runners import OnPolicyRunner
     from isaaclab_rl.rsl_rl import RslRlOnPolicyRunnerCfg, RslRlPpoActorCriticCfg, RslRlPpoAlgorithmCfg
 
+    env = ManagerBasedRLEnv(cfg=_build_env_cfg(args_cli.num_envs))
     env_wrapped = RslRlVecEnvWrapper(env)
 
     agent_cfg = RslRlOnPolicyRunnerCfg(
@@ -345,7 +382,10 @@ def run_train():
 
 def run_play():
     """Load a trained checkpoint and run the policy."""
-    import gymnasium as gym
+    from isaaclab.envs import ManagerBasedRLEnv
+    from isaaclab_rl.rsl_rl import RslRlVecEnvWrapper
+    from rsl_rl.runners import OnPolicyRunner
+    from isaaclab_rl.rsl_rl import RslRlOnPolicyRunnerCfg, RslRlPpoActorCriticCfg, RslRlPpoAlgorithmCfg
 
     log_dir = os.path.join(SCRIPT_DIR, "logs", "so_arm101_reach")
     checkpoints = glob.glob(os.path.join(log_dir, "model_*.pt"))
@@ -357,88 +397,8 @@ def run_play():
     ckpt = checkpoints[-1]
     print(f"[Tutorial 06] Loading checkpoint: {ckpt}")
 
-    # Reuse the train env setup but fewer envs
-    from isaaclab.envs import ManagerBasedRLEnv, ManagerBasedRLEnvCfg
-    from isaaclab.managers import EventTermCfg, ObservationGroupCfg, ObservationTermCfg
-    from isaaclab.managers import RewardTermCfg, SceneEntityCfg, TerminationTermCfg
-    from isaaclab.scene import InteractiveSceneCfg
-    from isaaclab.assets import AssetBaseCfg
-    from isaaclab.utils import configclass
-    import isaaclab.envs.mdp as mdp
-
-    @configclass
-    class SOArmSceneCfg(InteractiveSceneCfg):
-        ground = AssetBaseCfg(prim_path="/World/GroundPlane", spawn=sim_utils.GroundPlaneCfg())
-        light = AssetBaseCfg(prim_path="/World/Light", spawn=sim_utils.DomeLightCfg(intensity=2000.0))
-        robot: ArticulationCfg = SO_ARM101_CFG.replace(prim_path="{ENV_REGEX_NS}/Robot")
-
-    @configclass
-    class ActionsCfg:
-        arm_action = mdp.JointPositionActionCfg(
-            asset_name="robot",
-            joint_names=["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll"],
-            scale=0.5,
-            use_default_offset=True,
-        )
-
-    @configclass
-    class ObsCfg:
-        @configclass
-        class PolicyCfg(ObservationGroupCfg):
-            joint_pos = ObservationTermCfg(func=mdp.joint_pos_rel)
-            joint_vel = ObservationTermCfg(func=mdp.joint_vel_rel)
-        policy: PolicyCfg = PolicyCfg()
-
-    def _tip_position_error(env, asset_cfg: SceneEntityCfg = SceneEntityCfg("robot")):
-        robot = env.scene[asset_cfg.name]
-        body_names = robot.body_names
-        tip_idx = body_names.index("gripper_link") if "gripper_link" in body_names else -1
-        tip_pos = robot.data.body_pos_w[:, tip_idx, :]
-        target = torch.tensor([[0.15, 0.0, 0.15]], device=tip_pos.device).expand_as(tip_pos)
-        return -torch.norm(tip_pos - target, dim=-1)
-
-    def _action_penalty(env, asset_cfg: SceneEntityCfg = SceneEntityCfg("robot")):
-        robot = env.scene[asset_cfg.name]
-        return -0.01 * torch.sum(robot.data.joint_vel[:, :5] ** 2, dim=-1)
-
-    @configclass
-    class RewardsCfg:
-        reach = RewardTermCfg(func=_tip_position_error, weight=1.0)
-        smooth = RewardTermCfg(func=_action_penalty, weight=0.1)
-
-    @configclass
-    class EventsCfg:
-        reset_robot = EventTermCfg(
-            func=mdp.reset_joints_by_offset, mode="reset",
-            params={"position_range": (-0.2, 0.2), "velocity_range": (-0.1, 0.1),
-                    "asset_cfg": SceneEntityCfg("robot")},
-        )
-
-    @configclass
-    class TerminationsCfg:
-        time_out = TerminationTermCfg(func=mdp.time_out, time_out=True)
-
-    @configclass
-    class SOArmReachEnvCfg(ManagerBasedRLEnvCfg):
-        scene: SOArmSceneCfg = SOArmSceneCfg(num_envs=32, env_spacing=0.5)
-        actions: ActionsCfg = ActionsCfg()
-        observations: ObsCfg = ObsCfg()
-        rewards: RewardsCfg = RewardsCfg()
-        events: EventsCfg = EventsCfg()
-        terminations: TerminationsCfg = TerminationsCfg()
-
-        def __post_init__(self):
-            self.decimation = 2
-            self.episode_length_s = 4.0
-            self.sim.dt = 0.01
-            self.sim.render_interval = self.decimation
-
-    env = ManagerBasedRLEnv(cfg=SOArmReachEnvCfg())
-
-    from isaaclab_rl.rsl_rl import RslRlVecEnvWrapper
-    from rsl_rl.runners import OnPolicyRunner
-    from isaaclab_rl.rsl_rl import RslRlOnPolicyRunnerCfg, RslRlPpoActorCriticCfg, RslRlPpoAlgorithmCfg
-
+    num_play_envs = 32
+    env = ManagerBasedRLEnv(cfg=_build_env_cfg(num_play_envs))
     env_wrapped = RslRlVecEnvWrapper(env)
 
     agent_cfg = RslRlOnPolicyRunnerCfg(
@@ -456,7 +416,7 @@ def run_play():
 
     print(f"\n[Tutorial 06] Playing trained SO-ARM101 policy...")
     obs, _ = env.reset()
-    total_reward = torch.zeros(32)
+    total_reward = torch.zeros(num_play_envs)
 
     for step in range(500):
         with torch.no_grad():

@@ -5,12 +5,11 @@ Launch a basic scene with a ground plane, a light, and a falling cube.
 This is the absolute minimum to get something running.
 
 Usage:
-    conda activate isaaclab
-    cd ~/IsaacLab
-    ./isaaclab.sh -p ~/tutorials/01_hello_sim.py --headless
+    cd ~/robotics/tutorials
+    uv run 01_hello_sim.py --headless
 
     # To record a video (so you can see what happened):
-    ./isaaclab.sh -p ~/tutorials/01_hello_sim.py --headless --enable_cameras --video --video_length 200
+    uv run 01_hello_sim.py --headless --enable_cameras --video --video_length 200
 """
 
 # ---- Step 1: Launch the simulator ----
@@ -90,13 +89,52 @@ def main():
     # Reset = initialize physics, compile everything
     sim.reset()
     print("[Tutorial 01] Scene is ready! Two cubes will fall under gravity.")
-    print("[Tutorial 01] Running 500 physics steps...")
 
-    # Run the simulation loop
-    for step in range(500):
-        sim.step()
+    if args_cli.video:
+        import os
+        import omni.replicator.core as rep
 
-    print("[Tutorial 01] Done! If you used --video, check the output for a video file.")
+        os.makedirs("videos", exist_ok=True)
+        rgb_annotator = rep.AnnotatorRegistry.get_annotator("rgb")
+        render_product = rep.create.render_product("/OmniverseKit_Persp", (1280, 720))
+        rgb_annotator.attach([render_product])
+
+        # Let the renderer warm up
+        for _ in range(10):
+            sim.step()
+
+        frames = []
+        num_frames = args_cli.video_length
+        print(f"[Tutorial 01] Recording {num_frames} frames...")
+        for _ in range(num_frames):
+            sim.step()
+            data = rgb_annotator.get_data()
+            if data is not None and len(data) > 0:
+                frames.append(data[:, :, :3])
+
+        import numpy as np
+
+        if frames:
+            try:
+                import imageio
+                video_path = "videos/01_hello_sim.mp4"
+                writer = imageio.get_writer(video_path, fps=30)
+                for f in frames:
+                    writer.append_data(np.asarray(f))
+                writer.close()
+                print(f"[Tutorial 01] Video saved to {video_path} ({len(frames)} frames)")
+            except ImportError:
+                video_path = "videos/01_hello_sim_frames.npz"
+                np.savez_compressed(video_path, frames=np.stack(frames))
+                print(f"[Tutorial 01] Frames saved to {video_path} (install imageio for mp4)")
+        else:
+            print("[Tutorial 01] No frames captured!")
+    else:
+        print("[Tutorial 01] Running 500 physics steps...")
+        for step in range(500):
+            sim.step()
+
+    print("[Tutorial 01] Done!")
 
 
 if __name__ == "__main__":

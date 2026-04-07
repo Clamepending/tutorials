@@ -8,12 +8,11 @@ We'll run the env with random actions so you can see how it works,
 and optionally record a video.
 
 Usage:
-    conda activate isaaclab
-    cd ~/IsaacLab
-    ./isaaclab.sh -p ~/tutorials/03_franka_reach_env.py --headless
+    cd ~/robotics/tutorials
+    uv run 03_franka_reach_env.py --headless
 
     # Record video:
-    ./isaaclab.sh -p ~/tutorials/03_franka_reach_env.py --headless --enable_cameras --video
+    uv run 03_franka_reach_env.py --headless --enable_cameras --video
 """
 
 # ---- Step 1: Boot ----
@@ -80,7 +79,8 @@ def main():
     print(f"Observation shape: {obs['policy'].shape}")
     print(f"  This contains: joint positions, joint velocities, and target pose\n")
 
-    total_reward = torch.zeros(args_cli.num_envs)
+    device = "cuda:0"
+    total_reward = torch.zeros(args_cli.num_envs, device=device)
     num_steps = 500
 
     print(f"[Tutorial 03] Running {num_steps} steps with RANDOM actions...")
@@ -88,7 +88,7 @@ def main():
 
     for step in range(num_steps):
         # Sample random actions (joint position offsets)
-        action = torch.randn(args_cli.num_envs, env.action_space.shape[-1]) * 0.1
+        action = torch.randn(args_cli.num_envs, env.action_space.shape[-1], device=device) * 0.1
 
         # Step the environment
         obs, reward, terminated, truncated, info = env.step(action)

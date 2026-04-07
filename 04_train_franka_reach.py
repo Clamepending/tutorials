@@ -8,14 +8,13 @@ This is the real deal -- after training, the robot will smoothly move its
 end-effector to randomly spawned target positions.
 
 Usage:
-    conda activate isaaclab
-    cd ~/IsaacLab
+    cd ~/robotics/tutorials
 
     # Train (takes ~5-10 min for decent results):
-    ./isaaclab.sh -p ~/tutorials/04_train_franka_reach.py --headless --num_envs 256
+    uv run 04_train_franka_reach.py --headless --num_envs 256
 
     # Train with more envs for faster learning (uses more GPU memory):
-    ./isaaclab.sh -p ~/tutorials/04_train_franka_reach.py --headless --num_envs 1024
+    uv run 04_train_franka_reach.py --headless --num_envs 1024
 
     # After training, play back the policy (see 05_play_policy.py)
 """
@@ -115,7 +114,7 @@ def main():
     print(f"TRAINING COMPLETE!")
     print(f"{'='*60}")
     print(f"  Checkpoints saved to: {log_dir}")
-    print(f"  Play back with: ./isaaclab.sh -p ~/tutorials/05_play_policy.py --checkpoint {log_dir}/model_*.pt")
+    print(f"  Play back with: uv run 05_play_policy.py --headless --checkpoint {log_dir}/model_*.pt")
     print(f"{'='*60}\n")
 
     env.close()

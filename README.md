@@ -1,6 +1,6 @@
 # Isaac Lab Quick Start Tutorials
 
-A 5-part tutorial to go from zero to training robot arm policies.
+A 7-part tutorial series (00–06) to go from zero to training robot arm policies.
 
 ## Setup
 
@@ -20,10 +20,25 @@ uv pip install --preview-features extra-build-dependencies \
 
 Run everything from `~/robotics/tutorials`:
 
+### 00 - Explore the UI
+Launch a persistent scene and connect from your laptop to explore the Isaac Sim viewport.
+```bash
+uv run 00_explore_ui.py --livestream 2
+```
+Then on your laptop, SSH tunnel port 8011 and open it in your browser:
+```bash
+ssh -L 8011:localhost:8011 cthulhu1
+# Open http://localhost:8011
+```
+
 ### 01 - Hello Sim
 Drop two cubes onto a ground plane. Learn the basic sim structure.
 ```bash
 uv run 01_hello_sim.py --headless
+```
+streamed UI over ssh:
+```bash
+uv run 01_hello_sim.py --livestream 2
 ```
 
 ### 02 - Spawn a Franka Robot
@@ -49,6 +64,19 @@ uv run 04_train_franka_reach.py --headless --num_envs 256
 Load the trained checkpoint and watch the robot work.
 ```bash
 uv run 05_play_policy.py --headless --enable_cameras --video
+```
+
+### 06 - SO-ARM101 Reach (Custom Robot)
+Load a low-cost SO-ARM101 arm, wiggle it, then train it to reach a target.
+```bash
+# Demo: wiggle the arm
+uv run 06_so_arm101_reach.py --headless --mode demo --enable_cameras --video
+
+# Train a reach policy
+uv run 06_so_arm101_reach.py --headless --mode train --num_envs 256
+
+# Play back the trained policy
+uv run 06_so_arm101_reach.py --headless --mode play
 ```
 
 ## Recording Video (Headless)
@@ -91,11 +119,13 @@ Isaac-Reach-UR10-v0            - UR10 reach
 
 ```
 ~/robotics/tutorials/           <- this git repo
+  00_explore_ui.py              - explore the UI via livestream
   01_hello_sim.py               - basic scene
   02_spawn_franka.py            - robot spawning + control
   03_franka_reach_env.py        - gym environment
   04_train_franka_reach.py      - PPO training
   05_play_policy.py             - play trained policy
+  06_so_arm101_reach.py         - custom robot (SO-ARM101) reach task
   pyproject.toml                - dependencies (managed by uv)
   logs/                         - training checkpoints (gitignored)
   videos/                       - recorded videos (gitignored)
